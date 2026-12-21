@@ -2,6 +2,7 @@ services:
   - type: web
     name: darktown-voice
     runtime: node
+    rootDir: darktown-voice
     plan: free
     region: frankfurt
     buildCommand: "true"
