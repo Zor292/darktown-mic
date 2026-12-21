@@ -8,7 +8,7 @@ const store = {
 let token = store.get(KEY), name = store.get(NAME) || '';
 let settings = { gate: 75, volume: 100, device: '' };
 try { Object.assign(settings, JSON.parse(store.get(SET) || '{}')); } catch { /* keep defaults */ }
-let ctx, node, stream, source, ws, running = false, muted = false, retry = 0, game = null, connected = false;
+let ctx, node, stream, source, ws, running = false, muted = false, retry = 0, game = null, connected = false, noMic = false;
 
 const show = (id) => { for (const s of ['link', 'back', 'live']) $(s).hidden = s !== id; };
 const error = (t) => { $('error').textContent = t || ''; };
@@ -18,10 +18,12 @@ function paint() {
   const [text, detail, cls] =
     !connected ? ['جاري الاتصال...', 'لو طوّل، السيرفر يمكن كان نايم ويحتاج دقيقة.', ''] :
     !game || !game.game ? ['متصل، ادخل الماب', 'أول ما تدخل الماب يشتغل الصوت لحاله.', ''] :
-    muted ? ['مايكك مكتوم', 'تسمع غيرك، وما أحد يسمعك.', 'off'] :
+    noMic ? ['متصل بدون مايك', 'تسمع اللاعبين بس. عشان تتكلم وصّل مايك واسمح للموقع يستخدمه، ثم حدّث الصفحة.', 'on'] :
+    muted ? ['مايكك مكتوم', 'تسمع غيرك، وما أحد يسمعك. تقدر تفتحه من هنا أو من الماب.', 'off'] :
     game.muted ? ['مكتوم من داخل الماب', 'افتح المايك من زر المايك في الماب.', 'off'] :
     ['المايك شغال', game.channels ? 'معك مكالمة أو راديو.' : 'اللي قريب منك في الماب يسمعك.', 'on'];
   $('status').textContent = text; $('detail').textContent = detail; $('dot').className = cls;
+  $('mute').hidden = $('device').hidden = noMic;
   $('mute').setAttribute('aria-pressed', muted); $('mute').textContent = muted ? 'فتح المايك' : 'كتم المايك';
 }
 // slider right = more sensitive
@@ -62,11 +64,14 @@ async function start() {
       $('level').className = data.talking && !muted ? 'talk' : '';
     };
     node.connect(ctx.destination);
-    await openMic();
-  } catch (e) {
+    try { await openMic(); noMic = false; } catch (e) {
+      // linking is required to play, so a player without a microphone still connects and listens
+      if (!e || !['NotFoundError', 'NotAllowedError', 'NotReadableError'].includes(e.name)) throw e;
+      noMic = true;
+    }
+  } catch {
     stop();
-    return error(e && e.name === 'NotAllowedError' ? 'لازم تسمح للموقع يستخدم المايك من إعدادات المتصفح.' :
-      e && e.name === 'NotFoundError' ? 'ما لقينا مايك موصول بجهازك.' : 'ما قدرنا نشغّل المايك. تأكد إن برنامج ثاني ما يستخدمه.');
+    return error('ما قدرنا نشغّل الصوت. حدّث المتصفح وجرّب مرة ثانية.');
   } finally { $('start').disabled = false; }
   running = true;
   applySettings(); show('live'); paint(); connect();
@@ -80,7 +85,10 @@ function connect() {
   ws.onmessage = ({ data }) => {
     if (typeof data !== 'string') return node && node.port.postMessage({ packet: data }, [data]);
     const m = JSON.parse(data);
-    if (m.t === 'hello') { connected = true; retry = 0; } else if (m.t === 'state') game = m;
+    if (m.t === 'hello') { connected = true; retry = 0; } else if (m.t === 'state') {
+      if (game && game.muted && m.game && !m.muted) muted = false; // opened from the game: open it here too
+      game = m;
+    }
     paint();
   };
   ws.onclose = (e) => {
@@ -118,7 +126,7 @@ $('start').addEventListener('click', start);
 $('stop').addEventListener('click', stop);
 $('forget').addEventListener('click', () => { token = null; store.set(KEY, null); home(); });
 $('mute').addEventListener('click', () => { muted = !muted; paint(); });
-$('device').addEventListener('change', async () => { settings.device = $('device').value; applySettings(); try { await openMic(); } catch { error('ما قدرنا نفتح هذا المايك.'); } });
+$('device').addEventListener('change', async () => { settings.device = $('device').value; applySettings(); try { await openMic(); noMic = false; paint(); } catch { error('ما قدرنا نفتح هذا المايك.'); } });
 for (const k of ['gate', 'volume']) {
   $(k).value = settings[k];
   $(k).addEventListener('input', () => { settings[k] = Number($(k).value); applySettings(); });
