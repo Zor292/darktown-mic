@@ -1,0 +1,12 @@
+{
+  "name": "darktown-voice",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Proximity voice for a Roblox game. No dependencies.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "key": "node -e \"console.log(require('crypto').randomBytes(24).toString('hex'))\"",
+    "test": "node test/test.js"
+  }
+}

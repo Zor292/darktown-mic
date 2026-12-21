@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مايك دارك تاون</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1>مايك دارك تاون</h1>
+  <form id="link">
+    <label for="code">اكتب الكود اللي طلع لك داخل الماب</label>
+    <input id="code" dir="ltr" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="ABC234" required>
+    <button type="submit">تشغيل المايك</button>
+    <p class="note">من الماب: اضغط زر المايك يسار الشاشة ويطلع لك الكود. صالح 10 دقايق.</p>
+  </form>
+  <section id="back" hidden>
+    <p>أهلاً <b class="who" dir="auto"></b></p>
+    <button id="start" type="button">تشغيل المايك</button>
+    <button id="forget" type="button" class="plain">حساب ثاني</button>
+  </section>
+  <section id="live" hidden>
+    <p class="status"><span id="dot"></span><b id="status" role="status"></b></p>
+    <p class="note" id="detail"></p>
+    <div class="meter" aria-hidden="true"><i id="level"></i><u id="gateMark"></u></div>
+    <button id="mute" type="button" aria-pressed="false">كتم المايك</button>
+    <label for="device">المايك</label><select id="device"></select>
+    <label for="gate">حساسية المايك</label><input id="gate" type="range" min="0" max="100" value="75">
+    <label for="volume">صوت اللاعبين</label><input id="volume" type="range" min="0" max="200" value="100">
+    <p class="note">خل الصفحة مفتوحة وارجع للماب. الصوت ما ينحفظ ولا يتسجل.</p>
+    <button id="stop" type="button" class="plain">إيقاف</button>
+  </section>
+  <p id="error" role="alert"></p>
+</main>
+<script src="/app.js" defer></script>
+</body>
+</html>
