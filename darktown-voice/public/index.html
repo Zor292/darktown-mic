@@ -13,7 +13,7 @@
     <label for="code">اكتب الكود اللي طلع لك داخل الماب</label>
     <input id="code" dir="ltr" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="ABC234" required>
     <button type="submit">تشغيل المايك</button>
-    <p class="note">من الماب: اضغط زر المايك يسار الشاشة ويطلع لك الكود. صالح 10 دقايق.</p>
+    <p class="note">من الماب: الكود يطلع لك أول ما تدخل. صالح 10 دقايق.</p>
   </form>
   <section id="back" hidden>
     <p>أهلاً <b class="who" dir="auto"></b></p>
@@ -24,10 +24,12 @@
     <p class="status"><span id="dot"></span><b id="status" role="status"></b></p>
     <p class="note" id="detail"></p>
     <div class="meter" aria-hidden="true"><i id="level"></i><u id="gateMark"></u></div>
+    <button id="again" type="button" hidden>حاول مرة ثانية</button>
     <button id="mute" type="button" aria-pressed="false">كتم المايك</button>
     <label for="device">المايك</label><select id="device"></select>
     <label for="gate">حساسية المايك</label><input id="gate" type="range" min="0" max="100" value="75">
-    <label for="volume">صوت اللاعبين</label><input id="volume" type="range" min="0" max="200" value="100">
+    <label for="volume">صوت اللي جنبك</label><input id="volume" type="range" min="0" max="200" value="100">
+    <label for="radio">صوت الراديو</label><input id="radio" type="range" min="0" max="200" value="100">
     <p class="note">خل الصفحة مفتوحة وارجع للماب. الصوت ما ينحفظ ولا يتسجل.</p>
     <button id="stop" type="button" class="plain">إيقاف</button>
   </section>
