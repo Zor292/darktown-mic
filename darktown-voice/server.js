@@ -18,13 +18,16 @@ if (API_KEY.length < 24) {
 const SECRET = crypto.createHmac('sha256', API_KEY).update('voice-token-v1').digest();
 const TOKEN_DAYS = 30;
 const CODE_MS = 10 * 60 * 1000;
-const GAME_TIMEOUT = 6000;
+const GAME_TIMEOUT = 20000; // the game may need several tries to reach us; do not silence a whole server meanwhile
+const LINGER = 60000; // a phone that lost its connection for a moment still counts as linked
 const MAX_REACH = 80;
 const PACKET = 324; // 4 header bytes + 640 samples of 4-bit ADPCM (40 ms at 16 kHz)
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 const players = new Map(); // userId -> { name, job, seen, pos, look, reach, muted, channels:Set, freq, tx, near, radio }
 const clients = new Map(); // userId -> Conn
+const away = new Map(); // userId -> when the connection was lost without pressing stop
+const stopped = new Map(); // userId -> when the player pressed stop on the site
 const codes = new Map(); // code -> { u, name, until }
 const codeOf = new Map(); // userId -> code
 
@@ -102,11 +105,14 @@ function apiSync(body) {
   const linked = [];
   const talking = [];
   const nomic = [];
+  const off = [];
   for (const u of here) {
     const c = clients.get(u);
     if (c) { linked.push(u); if (c.mic === false) nomic.push(u); if (now - c.spoke < 500) talking.push(u); }
+    else if (now - (away.get(u) || 0) < LINGER) linked.push(u);
+    if (!c && stopped.has(u)) off.push(u);
   }
-  return { linked, talking, nomic };
+  return { linked, talking, nomic, stopped: off };
 }
 function apiCode(body) {
   const u = num(body.u);
@@ -191,7 +197,10 @@ class Conn {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.authTimer);
-    if (clients.get(this.u) === this) clients.delete(this.u);
+    if (this.u && clients.get(this.u) === this) {
+      clients.delete(this.u);
+      (this.bye ? stopped : away).set(this.u, Date.now());
+    }
     this.sock.destroySoon ? this.sock.destroySoon() : this.sock.destroy();
   }
   onData(d) {
@@ -220,13 +229,19 @@ class Conn {
   onText(data) {
     let m;
     try { m = JSON.parse(data.toString()); } catch { return; }
-    if (this.u) { if (m && typeof m.mic === 'boolean') this.mic = m.mic; return; }
+    if (this.u) {
+      if (m && typeof m.mic === 'boolean') this.mic = m.mic;
+      if (m && m.ping) this.text({ t: 'pong' });
+      if (m && m.bye) this.bye = true;
+      return;
+    }
     const t = readToken(m && m.token);
     if (!t) return this.close(4003);
     this.u = t.u;
     clearTimeout(this.authTimer);
     const old = clients.get(t.u);
     clients.set(t.u, this);
+    away.delete(t.u); stopped.delete(t.u);
     if (old) old.close(4002); // the newest tab wins
     this.text({ t: 'hello', name: t.n });
     sendState(this);
@@ -307,6 +322,8 @@ setInterval(() => {
   const now = Date.now();
   for (const [code, c] of codes) if (c.until < now) { codes.delete(code); if (codeOf.get(c.u) === code) codeOf.delete(c.u); }
   for (const [k, h] of hits) if (h.until < now) hits.delete(k);
+  for (const [u, at] of away) if (now - at > LINGER) away.delete(u);
+  for (const [u, at] of stopped) if (now - at > 864e5) stopped.delete(u);
   for (const c of clients.values()) {
     if (!c.alive) { c.end(); continue; }
     c.alive = false; c.frame(9, Buffer.alloc(0));
