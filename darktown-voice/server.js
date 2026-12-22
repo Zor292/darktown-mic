@@ -23,7 +23,7 @@ const MAX_REACH = 80;
 const PACKET = 324; // 4 header bytes + 640 samples of 4-bit ADPCM (40 ms at 16 kHz)
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-const players = new Map(); // userId -> { name, job, seen, pos, look, reach, muted, channels:Set }
+const players = new Map(); // userId -> { name, job, seen, pos, look, reach, muted, channels:Set, freq, tx, near, radio }
 const clients = new Map(); // userId -> Conn
 const codes = new Map(); // code -> { u, name, until }
 const codeOf = new Map(); // userId -> code
@@ -49,6 +49,7 @@ function readToken(token) {
   } catch { return null; }
 }
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const vol = (v, i) => (Array.isArray(v) ? Math.min(Math.max(num(v[i], 1), 0), 1) : 1);
 const cleanName = (n) => String(n || '?').replace(/[\u0000-\u001f<>]/g, '').slice(0, 40);
 
 const hits = new Map();
@@ -91,17 +92,21 @@ function apiSync(body) {
       look: Array.isArray(p.l) ? [num(p.l[0]), num(p.l[1], -1)] : [0, -1],
       reach: Math.min(Math.max(num(p.r, 22), 1), MAX_REACH),
       muted: p.m === true,
+      freq: typeof p.f === 'string' && p.f ? p.f.slice(0, 12) : '', // radio frequency; the game checked that he may use it
+      tx: p.k === true, // holding the radio button: heard by everybody on the same frequency
+      near: vol(p.v, 0), radio: vol(p.v, 1),
       channels: new Set((Array.isArray(p.c) ? p.c : []).slice(0, 4).map((c) => String(c).slice(0, 60))),
     });
   }
   for (const [u, p] of players) if (p.job === job && !here.has(u)) players.delete(u);
   const linked = [];
   const talking = [];
+  const nomic = [];
   for (const u of here) {
     const c = clients.get(u);
-    if (c) { linked.push(u); if (now - c.spoke < 500) talking.push(u); }
+    if (c) { linked.push(u); if (c.mic === false) nomic.push(u); if (now - c.spoke < 500) talking.push(u); }
   }
-  return { linked, talking };
+  return { linked, talking, nomic };
 }
 function apiCode(body) {
   const u = num(body.u);
@@ -160,7 +165,7 @@ const server = http.createServer(async (req, res) => {
 // ---------------------------------------------------------------- WebSocket (small, only what this site needs)
 class Conn {
   constructor(sock) {
-    this.sock = sock; this.buf = Buffer.alloc(0); this.u = 0; this.spoke = 0; this.alive = true;
+    this.sock = sock; this.buf = Buffer.alloc(0); this.u = 0; this.mic = null; this.spoke = 0; this.alive = true;
     this.slot = 0; this.windowStart = 0; this.windowCount = 0; this.closed = false;
     sock.setNoDelay(true);
     sock.on('data', (d) => this.onData(d));
@@ -215,7 +220,7 @@ class Conn {
   onText(data) {
     let m;
     try { m = JSON.parse(data.toString()); } catch { return; }
-    if (this.u) return;
+    if (this.u) { if (m && typeof m.mic === 'boolean') this.mic = m.mic; return; }
     const t = readToken(m && m.token);
     if (!t) return this.close(4003);
     this.u = t.u;
@@ -232,8 +237,8 @@ class Conn {
     if (now - this.windowStart > 1000) { this.windowStart = now; this.windowCount = 0; }
     if (++this.windowCount > 40) return; // 25 packets a second is normal
     const me = players.get(this.u);
-    if (!me || me.muted) return;
-    this.spoke = now;
+    if (!me || (me.muted && !me.tx)) return;
+    if (!me.muted) this.spoke = now;
     for (const [u, p] of players) {
       if (u === this.u || p.job !== me.job) continue;
       const c = clients.get(u);
@@ -255,6 +260,8 @@ class Conn {
 function hear(speaker, listener) {
   let radio = false;
   let best = 0;
+  if (speaker.tx && speaker.freq && speaker.freq === listener.freq) { best = listener.radio; radio = best > 0; }
+  if (speaker.muted) return best > 0.01 ? { gain: best, pan: 0, radio } : null; // muted: only the radio button is heard
   for (const c of speaker.channels) if (listener.channels.has(c)) { best = 1; radio = true; }
   const dx = speaker.pos[0] - listener.pos[0];
   const dy = speaker.pos[1] - listener.pos[1];
@@ -263,9 +270,11 @@ function hear(speaker, listener) {
   let pan = 0;
   if (d < speaker.reach) {
     const full = speaker.reach * 0.25;
-    const near = d <= full ? 1 : Math.pow((speaker.reach - d) / (speaker.reach - full), 1.5);
-    if (near >= 0.6 || !radio) {
-      best = Math.max(best, near); radio = false;
+    const clear = d <= full ? 1 : Math.pow((speaker.reach - d) / (speaker.reach - full), 1.5);
+    const near = clear * listener.near;
+    // standing next to him: his own voice, not the radio on top of it
+    if (!radio || (clear >= 0.6 && near >= 0.2)) {
+      best = near; radio = false;
       const flat = Math.hypot(dx, dz);
       const l = Math.hypot(listener.look[0], listener.look[1]) || 1;
       if (flat > 1) pan = ((dx * -listener.look[1] + dz * listener.look[0]) / (flat * l)) * 0.8 * Math.min(flat / 6, 1);
@@ -275,7 +284,7 @@ function hear(speaker, listener) {
 }
 function sendState(c) {
   const p = players.get(c.u);
-  const s = JSON.stringify({ t: 'state', game: !!p, muted: !!p && p.muted, reach: p ? p.reach : 0, channels: p ? p.channels.size : 0 });
+  const s = JSON.stringify({ t: 'state', game: !!p, muted: !!p && p.muted, reach: p ? p.reach : 0, channels: p ? p.channels.size : 0, freq: p ? p.freq : '', tx: !!p && p.tx });
   if (s !== c.lastState) { c.lastState = s; c.frame(1, Buffer.from(s)); }
 }
 
