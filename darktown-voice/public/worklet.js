@@ -1,6 +1,21 @@
 // Runs on the audio thread, so it keeps working while the game window is in front of the browser.
 const RATE = 16000, SAMPLES = 640;
 const STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+// standard audio filters: high pass, low pass, and a boost around one frequency
+function filter(type, freq, q, gain = 0) {
+  const w = 2 * Math.PI * freq / sampleRate, c = Math.cos(w), al = Math.sin(w) / (2 * q), A = Math.pow(10, gain / 40);
+  const [b0, b1, b2, a0, a1, a2] =
+    type === 'high' ? [(1 + c) / 2, -1 - c, (1 + c) / 2, 1 + al, -2 * c, 1 - al] :
+    type === 'low' ? [(1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al] :
+    [1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A];
+  return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
+}
+function biquad(f, z, i, x) {
+  const y = f[0] * x + z[i];
+  z[i] = f[1] * x - f[3] * y + z[i + 1]; z[i + 1] = f[2] * x - f[4] * y;
+  return y;
+}
+const TONE = [filter('high', 390, 0.8), filter('high', 390, 0.8), filter('low', 3200, 0.8), filter('mid', 1700, 0.9, 7), filter('low', 3200, 0.8), filter('high', 300, 0.7)];
 const MOVE = [-1,-1,-1,-1,2,4,6,8];
 
 // IMA ADPCM. Every packet carries its own start state, so a lost packet never damages the next one.
@@ -43,7 +58,7 @@ class Voice extends AudioWorkletProcessor {
     super();
     this.pcm = new Float32Array(SAMPLES); this.n = 0; this.t = 0; this.last = 0;
     this.state = { p: 0, i: 0 }; this.hold = 0; this.gate = 0.012; this.volume = 1; this.levelMax = 0; this.tick = 0;
-    this.voices = new Map(); this.radioVolume = 1; this.n1 = 0; this.n2 = 0; this.pop = 0;
+    this.voices = new Map(); this.radioVolume = 1;
     this.port.onmessage = ({ data }) => {
       if (data.gate !== undefined) this.gate = data.gate;
       if (data.volume !== undefined) this.volume = data.volume;
@@ -55,30 +70,23 @@ class Voice extends AudioWorkletProcessor {
     const v = new DataView(buf);
     const id = v.getFloat64(0, true);
     let s = this.voices.get(id);
-    if (!s) this.voices.set(id, (s = { queue: [], at: 0, playing: false, gain: 0, pan: 0, l: 0, r: 0, lp: 0, hp: 0, lp2: 0, env: 0, open: 0, tail: 0, held: 0, hold: 0, idle: 0 }));
+    if (!s) this.voices.set(id, (s = { queue: [], at: 0, playing: false, gain: 0, pan: 0, l: 0, r: 0, env: 0, z: null, idle: 0 }));
     s.gain = v.getUint8(8) / 255; s.pan = v.getInt8(9) / 100; s.radio = v.getUint8(10) === 1; s.idle = 0;
     s.queue.push(decode(new Uint8Array(buf, 12)));
     while (s.queue.length > 7) s.queue.shift(); // never more than 280 ms behind
-    if (s.queue.length >= 3) { if (!s.playing) { s.open = s.radio ? 1 : 0; s.tail = 0; } s.playing = true; } // 120 ms cushion against an uneven network
+    if (s.queue.length >= 3) s.playing = true; // 120 ms cushion against an uneven network
   }
-  // band limited hiss with small crackles, the background of an analogue radio
-  hiss() {
-    const w = Math.random() * 2 - 1;
-    this.n1 += (w - this.n1) * 0.45; this.n2 += (this.n1 - this.n2) * 0.06;
-    if (Math.random() < 0.00025) this.pop = (Math.random() * 2 - 1) * 1.6;
-    this.pop *= 0.93;
-    return this.n1 - this.n2 + this.pop;
-  }
-  // voice -> radio voice: telephone band (about 400-2800 Hz), coarse samples, overdrive, and static that follows the voice
+  // The person's own voice, as it comes out of a radio speaker. Nothing is added next to it: no hiss, no clicks.
+  // Narrow band (about 390-3200 Hz) with a push in the middle, even loudness, and a little speaker grit on the voice itself.
   radio(s, x) {
-    const k = 48000 / sampleRate;
-    s.lp += (x - s.lp) * Math.min(0.3 * k, 1); s.lp2 += (s.lp - s.lp2) * Math.min(0.34 * k, 1); s.hp += (s.lp2 - s.hp) * 0.05 * k;
-    if (--s.hold <= 0) { s.hold = Math.round(sampleRate / 9000); s.held = Math.round((s.lp2 - s.hp) * 90) / 90; }
-    const v = (s.lp2 - s.hp) * 0.55 + s.held * 0.45;
-    s.env += (Math.abs(v) - s.env) * 0.001;
-    let y = Math.tanh(v * 3.4) * 0.62 + this.hiss() * (0.03 + Math.min(s.env, 0.2) * 0.22);
-    if (s.open > 0) { y += this.hiss() * 0.22 * s.open; s.open -= 1 / (sampleRate * 0.07); } // the channel opens
-    return y;
+    const z = s.z || (s.z = new Float64Array(TONE.length * 2));
+    let v = x;
+    for (let i = 0; i < 4; i++) v = biquad(TONE[i], z, i * 2, v);
+    const level = Math.abs(v);
+    s.env += (level - s.env) * (level > s.env ? 0.01 : 0.0004);
+    v *= Math.min(2, Math.sqrt(0.16 / Math.max(s.env, 0.02))); // quiet and loud speech come out nearly the same, like a radio
+    v = Math.tanh(v * 3 + 0.25) - 0.2449;                       // grit: follows the voice, silent when he is silent
+    return biquad(TONE[5], z, 10, biquad(TONE[4], z, 8, v)) * 0.42;
   }
   capture(input) {
     const step = RATE / sampleRate;
@@ -115,13 +123,6 @@ class Voice extends AudioWorkletProcessor {
     const step = RATE / sampleRate;
     for (const [id, s] of this.voices) {
       if (!s.playing) {
-        if (s.tail > 0) { // short burst of static when he lets go, like a real radio
-          const g = s.gain * this.radioVolume * 0.2;
-          for (let k = 0; k < L.length && s.tail > 0; k++, s.tail--) {
-            const x = this.hiss() * g * Math.min(1, s.tail / (sampleRate * 0.03));
-            L[k] += x; if (R) R[k] += x;
-          }
-        }
         if (++s.idle > 3000) this.voices.delete(id);
         continue;
       }
@@ -129,7 +130,7 @@ class Voice extends AudioWorkletProcessor {
       const own = s.radio ? this.radioVolume : this.volume;
       const tl = s.gain * Math.cos(angle) * 1.414 * own, tr = s.gain * Math.sin(angle) * 1.414 * own;
       for (let k = 0; k < L.length; k++) {
-        if (!s.queue.length) { s.playing = false; s.at = 0; if (s.radio) s.tail = Math.round(sampleRate * 0.14); break; }
+        if (!s.queue.length) { s.playing = false; s.at = 0; break; }
         const q = s.queue[0], i = Math.floor(s.at), f = s.at - i;
         const a = q[i], b = i + 1 < q.length ? q[i + 1] : (s.queue[1] ? s.queue[1][0] : a);
         let x = a + (b - a) * f;
