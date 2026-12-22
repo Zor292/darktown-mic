@@ -58,7 +58,7 @@ class Voice extends AudioWorkletProcessor {
     super();
     this.pcm = new Float32Array(SAMPLES); this.n = 0; this.t = 0; this.last = 0;
     this.state = { p: 0, i: 0 }; this.hold = 0; this.gate = 0.012; this.volume = 1; this.levelMax = 0; this.tick = 0;
-    this.voices = new Map(); this.radioVolume = 1;
+    this.voices = new Map(); this.radioVolume = 1; this.beat = 0;
     this.port.onmessage = ({ data }) => {
       if (data.gate !== undefined) this.gate = data.gate;
       if (data.volume !== undefined) this.volume = data.volume;
@@ -118,6 +118,8 @@ class Voice extends AudioWorkletProcessor {
     if (++this.tick % 3 === 0) { this.port.postMessage({ level: this.levelMax, talking }); this.levelMax = 0; }
   }
   process(inputs, outputs) {
+    // a clock for the page: normal timers are slowed down while the game is in front, the audio thread is not
+    if (++this.beat >= 375) { this.beat = 0; this.port.postMessage({ beat: true }); }
     if (inputs[0][0]) this.capture(inputs[0][0]);
     const [L, R] = outputs[0];
     const step = RATE / sampleRate;
